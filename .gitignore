@@ -1,0 +1,37 @@
+# ── Python ─────────────────────────────────────────────
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+env/
+.pytest_cache/
+
+# ── Claudexium runtime state (per-machine; DO NOT COMMIT) ──
+# Task state holds absolute repo paths, provider session ids, and full
+# conversation history — local and sensitive. The app recreates tasks/ on start.
+tasks/*
+!tasks/.gitkeep
+
+# manage.sh writes the pid + rolling log here
+var/
+*.log
+*.pid
+
+# ── Local overrides & secrets ─────────────────────────
+.env
+.env.*
+*.local.json
+secrets.*
+
+# ── Internal working notes & local tooling config ────
+V2_5_CHECKPOINT.md
+.claude/
+
+# ── OS / editor cruft ─────────────────────────────────
+.DS_Store
+Thumbs.db
+*.swp
+*~
+.idea/
+.vscode/

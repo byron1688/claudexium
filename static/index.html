@@ -1,0 +1,119 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Agentic Control Dashboard</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <div id="app">
+    <aside id="sidebar">
+      <button id="new-task" class="newbtn"><span class="ic">+</span> New task</button>
+      <div class="side-label">History</div>
+      <div id="task-list" class="task-list"></div>
+    </aside>
+
+    <main id="main">
+      <section id="setup" class="setup">
+        <h1>Agentic Control Dashboard</h1>
+        <p class="sub">Continue a real task with one builder, one independent reviewer, and quota-aware fallback.</p>
+
+        <div class="field">
+          <label>Git repository</label>
+          <input id="repo" type="text" placeholder="/Users/you/Documents/my-project" />
+        </div>
+        <div class="field">
+          <label>Goal</label>
+          <textarea id="instruction" rows="3" placeholder="What should be true when the work is finished?"></textarea>
+        </div>
+        <div class="field">
+          <label>Initial conversation / current state <span class="optional">optional</span></label>
+          <textarea id="initial-context" rows="6" placeholder="Paste the useful part of your Claude conversation, decisions already made, TODOs, failures, or where the half-finished implementation currently stands. Existing repository changes are adopted automatically."></textarea>
+        </div>
+
+        <div class="setup-grid">
+          <div class="field">
+            <label>Builder</label>
+            <select id="primary-agent">
+              <option value="Claude" selected>Claude</option>
+              <option value="Codex">Codex</option>
+            </select>
+          </div>
+          <div class="field">
+            <label>Reviewer / fixer</label>
+            <select id="reviewer-agent">
+              <option value="Codex" selected>Codex</option>
+              <option value="Claude">Claude</option>
+            </select>
+          </div>
+          <div class="field small-field">
+            <label>Safety rounds</label>
+            <input id="max-rounds" type="number" min="1" max="200" value="12" />
+          </div>
+        </div>
+
+        <label class="checkline">
+          <input id="auto-mode" type="checkbox" />
+          <span><b>Start unattended</b><small>Pause automatically on completion, a blocker, or the safety-round limit.</small></span>
+        </label>
+        <label class="advline">
+          <input id="skip-design" type="checkbox" />
+          <span>Skip the design step — go straight to implementation (advanced)</span>
+        </label>
+        <label class="advline">
+          <input id="allow-build" type="checkbox" checked />
+          <span>Allow build/network commands — lets agents run <code>npm install</code>, <code>cargo</code>, tests and reach the network. This effectively allows arbitrary code (install scripts, <code>node</code>, <code>python</code>); enable only on repos you trust.</span>
+        </label>
+        <button id="start" class="primary">Start with a design pass</button>
+        <div id="setup-error" class="err"></div>
+      </section>
+
+      <section id="workbench" class="workbench hidden">
+        <header class="topbar">
+          <div class="task-id">#<span id="task-name"></span></div>
+          <span id="task-status" class="pill">idle</span>
+          <span id="next-role" class="muted"></span>
+          <button id="round" class="roundbtn" type="button" title="Click to change the auto-mode safety limit"></button>
+          <span class="spacer"></span>
+          <span id="repo-label" class="muted"></span>
+        </header>
+
+        <div id="workflow" class="workflow"></div>
+        <div class="work-split">
+          <div class="work-main">
+            <div id="stream" class="stream"></div>
+            <div id="design-panel" class="design-panel hidden"></div>
+          </div>
+          <aside class="work-side">
+            <div id="plan-panel" class="plan-panel hidden"></div>
+            <div id="roster" class="roster"></div>
+          </aside>
+        </div>
+
+        <div class="controls">
+          <div id="ac" class="hidden"></div>
+          <div id="action-error" class="action-error hidden"></div>
+          <div class="btnrow">
+            <button data-action="design" id="design-btn" title="Run a read-only design pass for your approval">◇ Design</button>
+            <button id="auto-toggle" data-action="auto" class="ok">▶ Auto run</button>
+            <button data-action="run" data-agent="Claude">Run Claude</button>
+            <button data-action="run" data-agent="Codex">Run Codex</button>
+            <button data-action="revert" class="danger">Revert last</button>
+            <button data-action="cancel" class="danger hidden" id="cancel-run">Stop</button>
+          </div>
+          <label class="buildline" title="Lets agents run npm/cargo/tests and reach the network. This effectively allows arbitrary code (install scripts, node, python). Not a security boundary — use on trusted repos.">
+            <input id="allow-build-live" type="checkbox" />
+            <span>Allow build/network commands (npm, cargo, tests)</span>
+          </label>
+          <div class="inputrow">
+            <input id="msg" type="text" placeholder="Add context, or @Claude / @Codex for one directed turn…" />
+            <button id="send">Send</button>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+  <script src="/static/app.js"></script>
+</body>
+</html>

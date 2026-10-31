@@ -1,0 +1,49 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 240" width="880" height="240" role="img" aria-label="Claudexium — two coding agents, one repo, git-safe">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#0e1320"/>
+      <stop offset="1" stop-color="#1b2333"/>
+    </linearGradient>
+    <linearGradient id="accent" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#e08048"/>
+      <stop offset="1" stop-color="#d6a13a"/>
+    </linearGradient>
+    <linearGradient id="wire" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#cc6338"/>
+      <stop offset="1" stop-color="#8b93a6"/>
+    </linearGradient>
+  </defs>
+
+  <rect x="0" y="0" width="880" height="240" rx="22" fill="url(#bg)"/>
+  <rect x="0.5" y="0.5" width="879" height="239" rx="21.5" fill="none" stroke="#2b3345" stroke-width="1"/>
+
+  <!-- wordmark -->
+  <text x="56" y="112" font-family="ui-sans-serif, -apple-system, Segoe UI, Roboto, Helvetica, Arial, sans-serif"
+        font-size="60" font-weight="800" letter-spacing="-1.5" fill="#f4f6fb">Claude<tspan fill="url(#accent)">xium</tspan></text>
+  <rect x="58" y="126" width="150" height="4" rx="2" fill="url(#accent)"/>
+
+  <!-- tagline -->
+  <text x="58" y="164" font-family="ui-sans-serif, -apple-system, Segoe UI, Roboto, Helvetica, Arial, sans-serif"
+        font-size="22" font-weight="600" fill="#c2cad9">Two coding agents. One repo. Git-safe by construction.</text>
+  <text x="58" y="196" font-family="ui-monospace, SFMono-Regular, Menlo, monospace"
+        font-size="13.5" fill="#7f8aa3">read-only design gate &#183; exact-diff review &#183; quota-aware fallback</text>
+
+  <!-- right motif: claude node, git-safe shield, codex node -->
+  <g transform="translate(690,120)">
+    <line x1="-40" y1="0" x2="40" y2="0" stroke="url(#wire)" stroke-width="3"/>
+    <circle cx="-40" cy="0" r="26" fill="#cc6338"/>
+    <g stroke="#ffffff" stroke-width="2.4" stroke-linecap="round" transform="translate(-40,0)">
+      <line x1="0" y1="-13" x2="0" y2="13"/><line x1="-13" y1="0" x2="13" y2="0"/>
+      <line x1="-9" y1="-9" x2="9" y2="9"/><line x1="9" y1="-9" x2="-9" y2="9"/>
+    </g>
+    <circle cx="40" cy="0" r="26" fill="#11141a"/>
+    <g fill="none" stroke="#e6e9f0" stroke-width="1.7" transform="translate(40,0)">
+      <circle cx="0" cy="0" r="6"/>
+      <ellipse cx="0" cy="0" rx="13" ry="6" transform="rotate(60)"/>
+      <ellipse cx="0" cy="0" rx="13" ry="6" transform="rotate(-60)"/>
+    </g>
+    <path d="M0,-20 L16,-13 L16,3 C16,14 8,20 0,23 C-8,20 -16,14 -16,3 L-16,-13 Z"
+          fill="#0e1320" stroke="url(#accent)" stroke-width="2.2"/>
+    <path d="M-7,0 L-2,6 L8,-6" fill="none" stroke="#6fd08c" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>
+  </g>
+</svg>
