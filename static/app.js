@@ -88,17 +88,25 @@ function modelControlsHtml(name, model, effort) {
   const suggestions = (config.model_suggestions || []).map((item) => (
     typeof item === "string" ? { label: item, value: item } : item
   ));
-  const models = [{ label: "model: default", value: "" }, ...suggestions];
+  const defaultLabel = config.default_model ? `model: default (${config.default_model})` : "model: default";
+  const models = [{ label: defaultLabel, value: "" }, ...suggestions];
   if (model && !suggestions.some((item) => item.value === model)) models.push({ label: model, value: model });
   const modelOptions = models.map((item) => (
     `<option value="${esc(item.value)}" ${item.value === (model || "") ? "selected" : ""}>${esc(item.label)}</option>`
   )).join("");
-  const efforts = ["", ...(config.efforts || [])];
-  if (effort && !efforts.includes(effort)) efforts.push(effort);
+  // Codex reports efforts per model; offer only what the selected (or default) model supports.
+  const perModel = config.model_efforts || {};
+  const supported = config.error ? null : Object.keys(perModel).length
+    ? (perModel[model || config.default_model] ?? null)
+    : (config.efforts?.length ? config.efforts : null);
+  const efforts = ["", ...(supported || [])];
+  if (supported === null && effort && !efforts.includes(effort)) efforts.push(effort);
+  const selectedEffort = efforts.includes(effort) ? effort : "";
   const effortOptions = efforts.map((item) => (
-    `<option value="${esc(item)}" ${item === (effort || "") ? "selected" : ""}>${esc(item || "effort: default")}</option>`
+    `<option value="${esc(item)}" ${item === (selectedEffort || "") ? "selected" : ""}>${esc(item || "effort: default")}</option>`
   )).join("");
-  return `<div class="mcontrols">
+  const hint = config.error ? `Model list unavailable: ${config.error}` : `Models from ${config.source || "CLI"}`;
+  return `<div class="mcontrols" title="${esc(hint)}">
     <select class="model-select" data-agent="${name}">${modelOptions}</select>
     <select class="effort-select" data-agent="${name}">${effortOptions}</select>
   </div>`;
@@ -123,7 +131,7 @@ function statsHtml(stats) {
 }
 
 function renderRoster(state) {
-  let html = `<span class="lbl">PROVIDERS</span>`;
+  let html = `<span class="lbl">PROVIDERS <button id="refresh-models" class="mini" type="button" title="Reload model lists from the installed CLIs">↻ models</button></span>`;
   for (const name of ["Claude", "Codex"]) {
     const agent = state.agents[name] || {};
     const provider = agent.provider || {};
@@ -144,6 +152,11 @@ function renderRoster(state) {
   });
   document.querySelectorAll(".effort-select").forEach((select) => {
     select.addEventListener("change", () => action("effort", select.dataset.agent, select.value));
+  });
+  $("#refresh-models").addEventListener("click", async (event) => {
+    event.currentTarget.disabled = true;
+    await loadConfig(true);
+    if (currentState) renderRoster(currentState);
   });
 }
 
@@ -388,7 +401,9 @@ function renderState(state, resetMessages = false) {
   const auto = $("#auto-toggle");
   auto.textContent = state.auto_mode ? "Ⅱ Pause auto" : "▶ Auto run";
   auto.classList.toggle("active", state.auto_mode);
-  auto.disabled = (busy && !state.auto_mode) || inGate;
+  const autoBlocked = !state.auto_mode && state.auto_block_reason;
+  auto.disabled = (busy && !state.auto_mode) || inGate || Boolean(autoBlocked);
+  auto.title = autoBlocked || "";
   const build = $("#allow-build-live");
   if (build) {
     build.checked = Boolean(state.allow_build_commands);
@@ -396,9 +411,9 @@ function renderState(state, resetMessages = false) {
   }
 }
 
-async function loadConfig() {
+async function loadConfig(refresh = false) {
   try {
-    CONFIG = await (await fetch("/api/config")).json();
+    CONFIG = await (await fetch(refresh ? "/api/config?refresh=1" : "/api/config")).json();
   } catch {
     CONFIG = {};
   }

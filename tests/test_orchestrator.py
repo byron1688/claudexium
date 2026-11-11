@@ -11,6 +11,7 @@ from unittest.mock import AsyncMock, patch
 from pathlib import Path
 
 from agents import AgentResult, BaseAgent, Usage
+import orchestrator
 from orchestrator import Task, TaskManager
 
 
@@ -780,6 +781,102 @@ class OrchestratorTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(task.status, "completed")
         self.assertIsNone(task.active_task_id)
 
+    async def test_finished_plan_refuses_auto_run_until_a_node_is_reopened(self):
+        node = {"id": "t1", "title": "do t1", "risk": "small",
+                "deps": [], "status": "pending", "findings": [], "fix_rounds": 0}
+        task = await self._plan_task([node])
+        builder = RoleScriptAgent("Claude", str(self.repo), [{"decision": "READY_FOR_REVIEW", "edit": "b\n"}])
+        reviewer = RoleScriptAgent("Codex", str(self.repo), [{"decision": "REVIEW_PASS"}])
+        task.agents = {"Claude": builder, "Codex": reviewer}
+        await task.run_once("Claude", "builder")
+        await task.run_once("Codex", "reviewer")
+        self.assertEqual(task.status, "completed")
+        self.assertTrue(task.state()["work_finished"])
+
+        manager = TaskManager(str(self.tasks))
+        manager.tasks[task.id] = task
+        self.assertFalse(manager.start_auto(task.id))
+        task.add_user_message("one more thing")     # a chat reply alone doesn't reopen work
+        self.assertFalse(manager.start_auto(task.id))
+        await asyncio.sleep(0.05)
+        self.assertEqual(reviewer.calls, 1)          # no extra paid reviewer turn
+        self.assertFalse(task.auto_mode)
+
+        ok, _ = await task.reactivate_node("t1")
+        self.assertTrue(ok)
+        self.assertFalse(task.work_finished)         # reopened explicitly -> runnable again
+        await manager.shutdown()
+
+    async def test_blocked_plan_with_nothing_runnable_refuses_auto_run(self):
+        node = lambda i, deps: {"id": i, "title": f"do {i}", "risk": "small",
+                                "deps": deps, "status": "pending", "findings": [], "fix_rounds": 0}
+        task = await self._plan_task([node("t1", []), node("t2", ["t1"])])
+        builder = RoleScriptAgent("Claude", str(self.repo), [{"decision": "BLOCKED"}])
+        reviewer = RoleScriptAgent("Codex", str(self.repo), [{"decision": "REVIEW_PASS"}])
+        task.agents = {"Claude": builder, "Codex": reviewer}
+        await task.run_once("Claude", "builder")      # t1 blocks; t2 is unreachable
+        self.assertEqual(task.status, "blocked")
+        self.assertIn("blocked sub-task", task.state()["auto_block_reason"])
+
+        manager = TaskManager(str(self.tasks))
+        manager.tasks[task.id] = task
+        self.assertFalse(manager.start_auto(task.id))
+        await asyncio.sleep(0.05)
+        self.assertEqual(reviewer.calls, 0)           # no paid turn with nothing to do
+        self.assertFalse(task.auto_mode)
+
+        ok, _ = await task.reactivate_node("t1")
+        self.assertTrue(ok)
+        self.assertIsNone(task.auto_block_reason)     # reopened -> runnable again
+        await manager.shutdown()
+
+    async def test_auto_run_publishes_final_state_at_round_limit(self):
+        task, _, _ = await self.make_task()
+        task.max_rounds = 1
+        queue = task.subscribe()
+        manager = TaskManager(str(self.tasks))
+        manager.tasks[task.id] = task
+        self.assertTrue(manager.start_auto(task.id))
+        await asyncio.wait_for(manager.runners[task.id], timeout=10)
+        states = []
+        while not queue.empty():
+            event = queue.get_nowait()
+            if event.get("type") == "state":
+                states.append(event["state"])
+        self.assertEqual(states[-1]["status"], "paused")
+        self.assertFalse(states[-1]["auto_mode"])
+        await manager.shutdown()
+
+    async def test_clearing_a_provider_limit_wakes_a_quota_wait(self):
+        task, _, _ = await self.make_task()
+        task.agents = {
+            "Claude": LimitedAgent("Claude", str(self.repo)),
+            "Codex": LimitedAgent("Codex", str(self.repo)),
+        }
+        manager = TaskManager(str(self.tasks))
+        manager.tasks[task.id] = task
+        manager.start_auto(task.id)
+        for _ in range(100):
+            if task.status == "waiting_quota":
+                break
+            await asyncio.sleep(0.02)
+        self.assertEqual(task.status, "waiting_quota")   # parked for ~1 hour
+
+        fresh = FakeAgent("Claude", str(self.repo), "b\n", "READY_FOR_REVIEW")
+        task.agents["Claude"] = fresh
+        task.provider_states["Claude"].update({"status": "available", "retry_at": None, "error": None})
+        task.wake()                                       # what the retry-provider action does
+        for _ in range(100):
+            if fresh.calls:
+                break
+            await asyncio.sleep(0.02)
+        self.assertGreaterEqual(fresh.calls, 1)           # resumed now, not at retry_at
+        runner = manager.runners[task.id]
+        await manager.pause(task.id)                      # pause also ends the next quota wait
+        await asyncio.wait_for(runner, timeout=10)
+        self.assertFalse(task.auto_mode)
+        await manager.shutdown()
+
     async def test_blocked_node_is_skipped_and_reachable_nodes_still_run(self):
         node = lambda i, deps: {"id": i, "title": f"do {i}", "risk": "small",
                                 "deps": deps, "status": "pending", "findings": [], "fix_rounds": 0}
@@ -1154,6 +1251,33 @@ class OrchestratorTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(task.allow_build_commands)
         await task.run_once("Claude", "builder")
         self.assertTrue(seen["allow_build"])                 # threaded through when enabled
+
+    async def test_stale_saved_effort_is_dropped_before_launch(self):
+        seen = []
+
+        class EffortAgent(FakeAgent):
+            async def run(self, prompt, session_id=None, on_event=None, model=None, effort=None, *args, **kwargs):
+                seen.append(effort)
+                return await super().run(prompt, session_id, on_event, model, effort, *args, **kwargs)
+
+        task, _, _ = await self.make_task()
+        task.agents["Codex"] = EffortAgent("Codex", str(self.repo), "b\n", "READY_FOR_REVIEW")
+        task.efforts["Codex"] = "ultra"   # saved before a CLI update dropped it
+        resolver = AsyncMock(return_value=["low", "high"])
+        with patch.object(orchestrator, "EFFORT_RESOLVER", resolver):
+            await task.run_once("Codex", "builder")
+        self.assertEqual(seen, [None])            # the adapter never sees the stale value
+        self.assertIsNone(task.efforts["Codex"])  # and the UI now shows what actually ran
+
+        task.efforts["Codex"] = "high"
+        with patch.object(orchestrator, "EFFORT_RESOLVER", resolver):
+            await task.run_once("Codex", "builder")
+        self.assertEqual(seen[-1], "high")        # supported efforts pass through
+
+        task.efforts["Codex"] = "ultra"
+        with patch.object(orchestrator, "EFFORT_RESOLVER", AsyncMock(return_value=None)):
+            await task.run_once("Codex", "builder")
+        self.assertEqual(seen[-1], "ultra")       # unknown support never strips a choice
 
     async def test_fix_cap_scales_with_risk(self):
         for risk, cap in (("small", 1), ("medium", 2), ("large", 3)):

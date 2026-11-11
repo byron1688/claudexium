@@ -18,7 +18,7 @@ import time
 from dataclasses import asdict, dataclass, field
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Any
+from typing import Any, Awaitable, Callable
 
 from agents import AgentResult, BaseAgent, build_agents
 
@@ -33,6 +33,12 @@ ROLE_NAMES = ("builder", "reviewer", "fixer")
 # moves on. Cheap work barely warrants a second look; risky work earns more passes.
 RISK_FIX_CAP = {"small": 1, "medium": 2, "large": 3}
 MAX_ROUNDS_LIMIT = 200
+
+# Optional async (agent_name, model) -> supported efforts (None = unknown). The server
+# wires this to the live model catalog so a saved effort the CLI no longer accepts is
+# dropped before launch instead of being passed while the UI shows "default".
+EffortResolver = Callable[[str, "str | None"], Awaitable["list[str] | None"]]
+EFFORT_RESOLVER: EffortResolver | None = None
 
 # Design Gate phases. "work" remains the constructor default so persisted legacy
 # tasks keep running; TaskManager starts a design pass for normal new tasks.
@@ -180,6 +186,8 @@ class Task:
 
         self._subscribers: list[asyncio.Queue] = []
         self._run_lock = asyncio.Lock()
+        # Set to cut a quota wait short (e.g. the human cleared a provider's limit).
+        self._wake = asyncio.Event()
         self._repo_git_dir: str | None = None
         root = storage_root or TASKS_DIR
         self.workdir = os.path.join(root, task_id)
@@ -313,6 +321,8 @@ class Task:
             "attempt": self.attempt,
             "busy": self.busy,
             "auto_mode": self.auto_mode,
+            "work_finished": self.work_finished,
+            "auto_block_reason": self.auto_block_reason,
             "max_rounds": self.max_rounds,
             "max_session_turns": self.max_session_turns,
             "timeout_seconds": self.timeout_seconds,
@@ -957,6 +967,24 @@ class Task:
     def plan_active(self) -> bool:
         return bool(self.plan_tasks)
 
+    @property
+    def work_finished(self) -> bool:
+        """Nothing left for Auto Run: every sub-task is done, or a plan-less task completed.
+        A follow-up chat message does not reopen a finished plan; reopening a sub-task does."""
+        if self.plan_active:
+            return all(t["status"] == "done" for t in self.plan_tasks)
+        return self.status == "completed"
+
+    @property
+    def auto_block_reason(self) -> str | None:
+        """Why Auto Run must not start, or None. Starting with nothing runnable would only
+        pay for a reviewer turn (which can write) before landing back where it began."""
+        if self.work_finished:
+            return "All work is complete; reopen a sub-task before running auto mode again."
+        if self.plan_active and not self._current_node() and not self._ready_nodes():
+            return "No sub-task can run; reopen a blocked sub-task first."
+        return None
+
     def _node(self, tid: str | None) -> dict | None:
         return next((t for t in self.plan_tasks if t["id"] == tid), None)
 
@@ -1341,7 +1369,7 @@ class Task:
                         session_id,
                         on_event,
                         self.models.get(agent_name),
-                        self.efforts.get(agent_name),
+                        await self._launch_effort(agent_name),
                         on_process,
                         allow_build=self.allow_build_commands,
                     )
@@ -1624,7 +1652,7 @@ class Task:
                     # read_only=True enforces no writes in the adapter either way.
                     result = await self.agents[chosen].run(
                         prompt, resume_session, on_event,
-                        self.models.get(chosen), self.efforts.get(chosen), on_process,
+                        self.models.get(chosen), await self._launch_effort(chosen), on_process,
                         read_only=True,
                     )
                     # Remember the (possibly new) design session so the next answer can resume it.
@@ -1867,9 +1895,17 @@ class Task:
             self.status = "idle"
         self._add(Message("You", text))
 
-    def set_model(self, agent_name: str, model: str | None) -> None:
+    def set_model(
+        self, agent_name: str, model: str | None,
+        *, supported_efforts: list[str] | None = None,
+    ) -> None:
         if agent_name not in AGENT_NAMES:
             return
+        changed = self.models[agent_name] != (model or None)
+        effort = self.efforts[agent_name]
+        if (supported_efforts is not None and effort not in supported_efforts
+                or changed and supported_efforts is None):
+            self.efforts[agent_name] = None
         self.models[agent_name] = model or None
         self.sessions[agent_name] = None
         self.session_turns[agent_name] = 0
@@ -1877,12 +1913,42 @@ class Task:
         # cannot write its stale session id back and get resumed under the new model.
         self.session_gen[agent_name] = self.session_gen.get(agent_name, 0) + 1
         self._add(Message("system", f"{agent_name} model → {model or 'default'}; session reset", kind="status"))
+        self._emit_state()
+
+    async def _launch_effort(self, agent_name: str) -> str | None:
+        """The saved effort, unless the live catalog says the CLI no longer accepts it."""
+        effort = self.efforts.get(agent_name)
+        if not effort or EFFORT_RESOLVER is None:
+            return effort
+        try:
+            supported = await EFFORT_RESOLVER(agent_name, self.models.get(agent_name))
+        except Exception:
+            return effort   # discovery is advisory; never block a run on it
+        if supported is None or effort in supported:
+            return effort
+        self.efforts[agent_name] = None
+        self._add(Message("system", f"{agent_name} effort '{effort}' is no longer supported by "
+                          f"{self.models.get(agent_name) or 'the default model'}; using default", kind="status"))
+        self._emit_state()
+        return None
+
+    def wake(self) -> None:
+        """Interrupt an Auto Run quota wait so the scheduler re-checks providers now."""
+        self._wake.set()
+
+    async def _wait_for_retry(self, retry_at: float) -> None:
+        self._wake.clear()
+        try:
+            await asyncio.wait_for(self._wake.wait(), timeout=max(1, retry_at - _now()))
+        except asyncio.TimeoutError:
+            pass
 
     def set_effort(self, agent_name: str, effort: str | None) -> None:
         if agent_name not in AGENT_NAMES:
             return
         self.efforts[agent_name] = effort or None
         self._add(Message("system", f"{agent_name} effort → {effort or 'default'}", kind="status"))
+        self._emit_state()
 
     def set_max_rounds(self, value: int) -> tuple[bool, str]:
         try:
@@ -2048,12 +2114,12 @@ class TaskManager:
             if self.runner_kinds.get(task_id) != "auto":
                 def _chain(_future, tid=task_id):
                     t = self.get(tid)
-                    if (t and t.auto_mode and not t.in_design_gate
+                    if (t and t.auto_mode and not t.in_design_gate and not t.auto_block_reason
                             and t.status not in ("completed", "blocked", "error", "paused")):
                         self.start_auto(tid)
                 existing.add_done_callback(_chain)
             return True
-        if task.in_design_gate:
+        if task.in_design_gate or task.auto_block_reason:
             return False
         task.auto_mode = True
         if task.status in ("paused", "waiting_quota", "error", "completed", "blocked"):
@@ -2147,7 +2213,7 @@ class TaskManager:
                         task.status = "waiting_quota"
                         task._save()
                         task._emit_state()
-                        await asyncio.sleep(max(1, retry_at - _now()))
+                        await task._wait_for_retry(retry_at)
                         excluded.clear()
                         continue
                     # No independent reviewer is coming back; fall back rather than
@@ -2175,12 +2241,17 @@ class TaskManager:
                             task.status = "waiting_quota"
                             task._save()
                             task._emit_state()
-                            await asyncio.sleep(max(1, retry_at - _now()))
+                            await task._wait_for_retry(retry_at)
                             excluded.clear()
                         else:
                             task.status = "blocked"
                             task.auto_mode = False
-                            task._save()
+            # The loop can stop on its own (safety limit, no provider, plan done); the
+            # dashboard must see that final status, not the last mid-run snapshot.
+            if task.status == "waiting_quota":
+                task.status = "idle"
+            task._save()
+            task._emit_state()
         except asyncio.CancelledError:
             # A shutdown cancel keeps auto_mode so resume_pending restarts the task
             # after a restart; only a user pause parks it.
@@ -2197,6 +2268,7 @@ class TaskManager:
         if not task:
             return False
         task.auto_mode = False
+        task.wake()   # a quota wait ends now instead of at the provider's retry time
         if cancel_current:
             await task.cancel_current()
         elif not task.busy and task.status not in ("completed", "blocked"):

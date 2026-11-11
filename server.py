@@ -14,11 +14,21 @@ from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, field_validator
 
+import model_catalog
+import orchestrator
 from orchestrator import AGENT_NAMES, ROLE_NAMES, TaskManager
 
 
 HERE = os.path.dirname(__file__)
 manager = TaskManager()
+
+
+async def _catalog_efforts(agent_name: str, model: str | None) -> list[str] | None:
+    catalog = await model_catalog.get_catalog()
+    return model_catalog.supported_efforts(catalog.get(agent_name, {}), model)
+
+
+orchestrator.EFFORT_RESOLVER = _catalog_efforts
 
 _LOOPBACK_NAMES = {"localhost", ""}
 _STATE_CHANGING = {"POST", "PUT", "PATCH", "DELETE"}
@@ -125,12 +135,9 @@ async def index():
 
 
 @app.get("/api/config")
-async def get_config():
-    try:
-        with open(os.path.join(HERE, "models.json"), encoding="utf-8") as handle:
-            config = json.load(handle)
-    except (OSError, json.JSONDecodeError):
-        config = {name: {"model_suggestions": [], "efforts": []} for name in AGENT_NAMES}
+async def get_config(refresh: bool = False):
+    # Models come live from the installed CLIs (cached briefly); ?refresh=1 re-probes.
+    config = dict(await model_catalog.get_catalog(force=refresh))
     config["load_errors"] = manager.load_errors
     return config
 
@@ -246,6 +253,8 @@ async def action(task_id: str, body: Action):
     if action_type in ("auto", "resume"):
         if task.in_design_gate:
             raise HTTPException(409, "Approve or reject the design before starting auto mode.")
+        if task.auto_block_reason:
+            raise HTTPException(409, task.auto_block_reason)
         if not manager.start_auto(task_id):
             raise HTTPException(409, "unable to start auto mode")
         return {"ok": True, "auto_mode": True}
@@ -299,12 +308,18 @@ async def action(task_id: str, body: Action):
     if action_type == "model":
         if target not in AGENT_NAMES:
             raise HTTPException(400, "unknown agent")
-        task.set_model(target, action_text)
-        return {"ok": True, "models": task.models}
+        catalog = await model_catalog.get_catalog()
+        task.set_model(target, action_text, supported_efforts=model_catalog.supported_efforts(
+            catalog.get(target, {}), action_text))
+        return {"ok": True, "models": task.models, "efforts": task.efforts}
 
     if action_type == "effort":
         if target not in AGENT_NAMES:
             raise HTTPException(400, "unknown agent")
+        catalog = await model_catalog.get_catalog()
+        supported = model_catalog.supported_efforts(catalog.get(target, {}), task.models[target])
+        if action_text and supported is not None and action_text not in supported:
+            raise HTTPException(400, "effort is not supported by the selected model")
         task.set_effort(target, action_text)
         return {"ok": True, "efforts": task.efforts}
 
@@ -323,6 +338,7 @@ async def action(task_id: str, body: Action):
         })
         task._save()
         task._emit_state()
+        task.wake()   # an Auto Run waiting on quota re-checks providers immediately
         return {"ok": True}
 
     if action_type == "set-risk":

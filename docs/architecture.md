@@ -562,7 +562,7 @@ There is no task archive/delete, parent task, follow-up task, or project-level m
 
 ## 14. Operations
 
-Running, managing, and configuring the dashboard (`run.sh`, `manage.sh`, `models.json`) is
+Running, managing, and configuring the dashboard (`run.sh`, `manage.sh`, model discovery) is
 documented in the README ([Run & manage](../README.md)). One contract matters here:
 `manage.sh` verifies both the Uvicorn command and the dashboard working directory before
 stopping a listener, and refuses to kill an unrelated application on the configured port.
@@ -575,7 +575,7 @@ The test command is:
 ./.venv/bin/python -m unittest discover -s tests -v
 ```
 
-The current suite contains 87 tests and uses fake provider adapters plus temporary Git
+The current suite contains 105 tests and uses fake provider adapters plus temporary Git
 repositories, so it consumes no provider tokens. Covered contracts include:
 
 - Claude/Codex stdin, JSON events, decision parsing, and resume invocation;
@@ -645,7 +645,7 @@ server.py             FastAPI routes, SSE, loopback security middleware
 static/index.html     dashboard structure
 static/app.js         UI state rendering and actions
 static/styles.css     dashboard styling
-models.json           provider model/effort suggestions
+model_catalog.py      live model/effort discovery from the installed CLIs
 run.sh                foreground loopback launch
 manage.sh             verified local process management
 tests/                orchestration, adapter, and HTTP security tests

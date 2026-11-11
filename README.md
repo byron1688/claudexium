@@ -4,8 +4,7 @@
 
 <p align="center">
   <b>Point Claude Code and Codex at your repository. One builds, the other reviews and
-  fixes — behind a design you approve, with every turn snapshotted so you can roll it back,
-  and no commits made on your behalf.</b>
+  fixes — with a design approval step by default and checkpoints for detected changes.</b>
 </p>
 
 <p align="center">
@@ -14,7 +13,7 @@
   <img src="https://img.shields.io/badge/reviewer-fail--closed-b93a31">
   <img src="https://img.shields.io/badge/python-3.10%2B-3776ab">
   <img src="https://img.shields.io/badge/license-MIT-blue">
-  <img src="https://img.shields.io/badge/tests-87%20passing%20·%20zero%20tokens-2769ca">
+  <img src="https://img.shields.io/badge/tests-105%20passing%20·%20zero%20tokens-2769ca">
 </p>
 
 ---
@@ -30,7 +29,7 @@ babysitting rate limits.
 
 Claudexium puts **Claude Code and Codex in a builder → reviewer → fixer loop** over one real
 working tree. Claude writes the next change; **Codex reviews the exact diff, files findings,
-and re-reviews after the fix.** Nothing is written until you approve an exact plan — and the
+and re-reviews after the fix.** By default, you approve the design before implementation begins. The
 orchestrator itself **never commits, resets, or pushes**; each turn is captured as a
 snapshot you can usually revert.
 
@@ -48,7 +47,7 @@ snapshot you can usually revert.
   validated dependency DAG, one node at a time.
 - 😴 **Walk away** — Auto run drives the loop to done, waits out rate limits in
   `waiting_quota`, and resumes after a restart.
-- 🧪 **87 tests, zero tokens** — safety contracts are exercised over real temporary Git
+- 🧪 **105 tests, zero tokens** — safety contracts are exercised over real temporary Git
   repos and fake provider adapters.
 
 <!-- ⭐ Star magnet: drop a screenshot of the dashboard + live DAG widget right here. -->
@@ -86,11 +85,12 @@ Requirements:
 - Python 3.10 or newer.
 - Git.
 - `claude` and `codex` CLIs installed and logged in.
-- `lsof` for the supplied run/management scripts.
+- A POSIX environment (such as macOS or Linux). Native Windows is not supported.
+- Bash and `lsof` for the supplied run/management scripts.
 
 ```bash
-git clone <this-repo>
-cd AgenticControlDashboard
+git clone https://github.com/byron1688/claudexium.git
+cd claudexium
 python3.12 -m venv .venv
 source .venv/bin/activate
 pip install -r requirements.txt
@@ -105,11 +105,11 @@ an explicit 3.10+ interpreter; PEP 604 union types are evaluated at import time.
 ## 🚀 Start a task
 
 1. Select **New task**.
-2. Enter a path inside an existing Git repository and a bounded development goal.
-3. Optionally add initial context and choose the preferred writer/reviewer models.
+2. Enter a path inside a Git repository with at least one commit, and a bounded development goal.
+3. Optionally add initial context and choose the preferred builder and reviewer.
 4. Start the task. A read-only design pass begins automatically.
 5. Review the design and proposed DAG. Answer its questions or request changes, then approve.
-6. Run turns manually, or enable **Auto run**.
+6. Set models and reasoning effort in the workbench if needed. Run turns manually, or enable **Auto run**.
 
 **Skip design** is an escape hatch that enters the work loop without an approved design or
 DAG; avoid it for broad, architectural, or security-sensitive work.
@@ -147,7 +147,9 @@ continue.
 **Sessions and limits.** Claude and Codex keep separate sessions, rotated after four turns
 and reset on model change, design approval, or revert. `max_rounds` limits auto mode only;
 click the round counter to change it, and approving a plan raises it to fit the plan.
-Rate-limited providers park auto mode in `waiting_quota` until the earliest retry time.
+Rate-limited providers park auto mode in `waiting_quota` until the earliest retry time;
+retrying a provider wakes the scheduler to check availability again. If a plan is finished
+or has no runnable sub-tasks, reopen a sub-task before starting Auto Run again.
 
 **Checkpoints.** Every turn is snapshotted through a temporary Git index, so your real
 index, branch, and `HEAD` are untouched. Changed turns store a binary patch under
@@ -202,7 +204,8 @@ control. Use Claudexium on repositories you trust, and commit or back up first.
 
 - Design, refine, approve, or reject the design.
 - Inspect and edit DAG risk labels; skip pending/blocked nodes.
-- Select provider models and reasoning effort from `models.json` suggestions.
+- Select provider models and reasoning effort; the lists are read live from the installed
+  CLIs (**↻ models** re-probes).
 - Run the next role with Claude or Codex, enable/pause auto mode, cancel a live process,
   retry a provider, or revert the last checkpoint.
 - Direct one turn with `@Claude` / `@Codex`.
@@ -233,9 +236,13 @@ Supervised background process:
 it refuses to kill an unrelated application occupying the configured port. Set
 `ACD_PORT` to change its managed port.
 
-Model names in `models.json` are suggestions passed to the installed CLI. Availability,
-pricing, aliases, and entitlement are provider-side concerns and may change independently
-of this repository.
+Model lists are not hardcoded. Codex models and their reasoning efforts come from the
+installed CLI's `codex app-server` `model/list`. Claude Code does not provide a model list
+to this dashboard, so the
+dashboard parses the aliases and effort levels advertised by `claude --help` (aliases such
+as `opus` always resolve to the latest model) and adds any extra models your account is
+offered. Results are cached for five minutes; "model: default" lets the CLI decide and
+remains available if discovery fails.
 
 ## 🧪 Tests
 
@@ -243,7 +250,7 @@ of this repository.
 ./.venv/bin/python -m unittest discover -s tests -v
 ```
 
-The current suite has **87 tests** over temporary Git repositories and fake provider
+The current suite has **105 tests** over temporary Git repositories and fake provider
 adapters. It covers adapter protocols, error classification, checkpoints and recovery,
 quota fallback, localhost middleware, design approval and integrity, session reset,
 sequential DAG scheduling, finding/fixer convergence, fail-closed review decisions, and

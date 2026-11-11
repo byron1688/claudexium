@@ -261,3 +261,5 @@ select.pn-risk { width: auto; cursor: pointer; padding: 2px 6px; box-shadow: non
 
 .roundbtn { background: none; border: 1px dashed transparent; color: var(--muted); font: inherit; padding: 1px 6px; border-radius: 6px; cursor: pointer; }
 .roundbtn:hover { border-color: var(--border); color: inherit; }
+.lbl .mini { margin-left: 6px; padding: 1px 6px; font-size: 10px; font-weight: 600; border: 1px solid var(--border); border-radius: 6px; background: none; color: var(--muted); cursor: pointer; text-transform: none; letter-spacing: 0; }
+.lbl .mini:hover { color: inherit; }
