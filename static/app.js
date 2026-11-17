@@ -392,8 +392,13 @@ function renderState(state, resetMessages = false) {
   const busy = Boolean(state.busy);
   const inGate = Boolean(state.in_design_gate);
   // Building is disabled inside the design gate (the server also 409s these).
+  // With nothing runnable a bare Run would only pay for an empty review; new work
+  // starts from a typed request instead (the server enforces the same rule).
+  const noWork = state.auto_block_reason || "";
   document.querySelectorAll('.btnrow button[data-action="run"], .btnrow button[data-action="revert"]').forEach((button) => {
-    button.disabled = busy || inGate;
+    const isRun = button.dataset.action === "run";
+    button.disabled = busy || inGate || (isRun && Boolean(noWork));
+    if (isRun) button.title = noWork ? `${noWork} Or send @${button.dataset.agent} <request> to start a follow-up.` : "";
   });
   const designBtn = $("#design-btn");
   if (designBtn) designBtn.disabled = busy;

@@ -19,6 +19,7 @@ import re
 import time
 
 CACHE_TTL_SECONDS = 300
+ERROR_TTL_SECONDS = 30      # a failed probe is retried soon, not pinned for 5 minutes
 _TIMEOUT = 15
 # model/list replies are one JSON line; asyncio's default 64 KiB StreamReader limit is
 # too small once a CLI reports many models.
@@ -27,17 +28,37 @@ _STREAM_LIMIT = 16 * 1024 * 1024
 _cache: dict | None = None
 _cache_at = 0.0
 _lock = asyncio.Lock()
+_refresh_task: asyncio.Task | None = None
 
 
-async def get_catalog(force: bool = False) -> dict:
+def _is_fresh() -> bool:
+    if _cache is None:
+        return False
+    failed = any(_cache[name].get("error") for name in ("Claude", "Codex"))
+    return time.monotonic() - _cache_at <= (ERROR_TTL_SECONDS if failed else CACHE_TTL_SECONDS)
+
+
+async def _refresh(force: bool) -> dict:
     global _cache, _cache_at
     async with _lock:
-        if force or _cache is None or time.monotonic() - _cache_at > CACHE_TTL_SECONDS:
+        if force or not _is_fresh():   # a caller queued behind a probe reuses its result
             claude, codex = await asyncio.gather(_guarded(_claude_catalog, "claude"),
                                                  _guarded(_codex_catalog, "codex"))
             _cache = {"Claude": claude, "Codex": codex, "fetched_at": time.time()}
             _cache_at = time.monotonic()
         return _cache
+
+
+async def get_catalog(force: bool = False) -> dict:
+    """The model catalog. Only the first call and ``force`` wait on the CLIs; a stale
+    cache is served as-is while a background probe replaces it, so launching an agent
+    never stalls on discovery."""
+    global _refresh_task
+    if force or _cache is None:
+        return await _refresh(force)
+    if not _is_fresh() and (_refresh_task is None or _refresh_task.done()):
+        _refresh_task = asyncio.create_task(_refresh(False), name="model-catalog-refresh")
+    return _cache
 
 
 async def _guarded(discover, name: str) -> dict:

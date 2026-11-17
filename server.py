@@ -5,6 +5,7 @@ import asyncio
 import ipaddress
 import json
 import os
+import re
 from contextlib import asynccontextmanager
 from typing import Literal
 from urllib.parse import urlparse
@@ -30,6 +31,9 @@ async def _catalog_efforts(agent_name: str, model: str | None) -> list[str] | No
 
 orchestrator.EFFORT_RESOLVER = _catalog_efforts
 
+_CLI_VALUE_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/\[\]-]{0,127}")
+_CSP = ("default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; "
+        "object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'")
 _LOOPBACK_NAMES = {"localhost", ""}
 _STATE_CHANGING = {"POST", "PUT", "PATCH", "DELETE"}
 
@@ -98,6 +102,7 @@ async def local_headers(request, call_next):
         response.headers["Pragma"] = "no-cache"
     response.headers["X-Content-Type-Options"] = "nosniff"
     response.headers["X-Frame-Options"] = "DENY"
+    response.headers["Content-Security-Policy"] = _CSP
     response.headers["Referrer-Policy"] = "no-referrer"
     return response
 
@@ -225,6 +230,7 @@ async def action(task_id: str, body: Action):
         if target:
             if task.in_design_gate:
                 raise HTTPException(409, "Approve or reject the design before directing an agent.")
+            _require_runnable(task, extra, body.role)
             if not manager.start_once(
                 task_id,
                 agent_name=target,
@@ -244,6 +250,7 @@ async def action(task_id: str, body: Action):
             raise HTTPException(400, "unknown agent")
         if body.role and body.role not in ROLE_NAMES:
             raise HTTPException(400, "unknown role")
+        _require_runnable(task, action_text, body.role)
         if not manager.start_once(
             task_id, agent_name=target, role=body.role, extra=action_text
         ):
@@ -308,6 +315,8 @@ async def action(task_id: str, body: Action):
     if action_type == "model":
         if target not in AGENT_NAMES:
             raise HTTPException(400, "unknown agent")
+        if not _valid_cli_value(action_text):
+            raise HTTPException(400, "invalid model name")
         catalog = await model_catalog.get_catalog()
         task.set_model(target, action_text, supported_efforts=model_catalog.supported_efforts(
             catalog.get(target, {}), action_text))
@@ -316,6 +325,8 @@ async def action(task_id: str, body: Action):
     if action_type == "effort":
         if target not in AGENT_NAMES:
             raise HTTPException(400, "unknown agent")
+        if not _valid_cli_value(action_text):
+            raise HTTPException(400, "invalid effort")
         catalog = await model_catalog.get_catalog()
         supported = model_catalog.supported_efforts(catalog.get(target, {}), task.models[target])
         if action_text and supported is not None and action_text not in supported:
@@ -376,6 +387,19 @@ async def action(task_id: str, body: Action):
         return {"ok": True, "detail": detail}
 
     raise HTTPException(400, f"unknown action: {action_type}")
+
+
+def _require_runnable(task, text: str | None, role: str | None) -> None:
+    """409 when nothing can run. A request with text is exempt: it starts a follow-up."""
+    reason = task.auto_block_reason
+    if reason and not ((text or "").strip() and role in (None, "builder")):
+        raise HTTPException(409, f"{reason} To request new work, send `@Claude <request>` or `@Codex <request>`.")
+
+
+def _valid_cli_value(value: str | None) -> bool:
+    """Model/effort names go straight onto a CLI command line; keep them to plain tokens
+    so a value can never be read as an option (leading `-`) or carry whitespace."""
+    return not value or bool(_CLI_VALUE_RE.fullmatch(value))
 
 
 def _parse_slash_command(text: str) -> tuple[str, str | None] | None:

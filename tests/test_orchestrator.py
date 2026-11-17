@@ -807,6 +807,63 @@ class OrchestratorTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(task.work_finished)         # reopened explicitly -> runnable again
         await manager.shutdown()
 
+    async def test_request_after_completion_starts_a_follow_up_build_not_a_review(self):
+        node = {"id": "t1", "title": "do t1", "risk": "small",
+                "deps": [], "status": "pending", "findings": [], "fix_rounds": 0}
+        task = await self._plan_task([node])
+        builder = RoleScriptAgent("Claude", str(self.repo), [{"decision": "READY_FOR_REVIEW", "edit": "b\n"}])
+        reviewer = RoleScriptAgent("Codex", str(self.repo), [{"decision": "REVIEW_PASS"}])
+        task.agents = {"Claude": builder, "Codex": reviewer}
+        await task.run_once("Claude", "builder")
+        await task.run_once("Codex", "reviewer")
+        self.assertEqual(task.status, "completed")
+        manager = TaskManager(str(self.tasks))
+        manager.tasks[task.id] = task
+
+        # A bare Run has nothing to work on: refused, no paid turn, status untouched.
+        self.assertFalse(manager.start_once(task.id, agent_name="Codex", role="reviewer"))
+        refused = await task.run_once("Codex", "reviewer")
+        self.assertFalse(refused.ok)
+        self.assertEqual((reviewer.calls, task.status), (1, "completed"))
+
+        # A typed request opens follow-up f1 as a BUILDER turn from the current tree.
+        accepted_tree = await task._snapshot_tree()
+        self.assertTrue(manager.start_once(task.id, agent_name="Claude", extra="also add dark mode",
+                                           user_message="@Claude also add dark mode"))
+        await manager.runners[task.id]
+        self.assertIn("Role: BUILDER", builder.prompts[-1])
+        self.assertIn("also add dark mode", builder.prompts[-1])
+        follow = task._node("f1")
+        self.assertEqual((follow["status"], task.active_task_id, task.next_role), ("active", "f1", "reviewer"))
+        self.assertEqual(task.review_base_tree, accepted_tree)   # review covers only the follow-up
+        self.assertIsNone(task.auto_block_reason)                # and Auto Run may drive it
+
+        await task.run_once("Codex", "reviewer")
+        self.assertIn(f"git diff {accepted_tree} ", reviewer.prompts[-1])
+        self.assertEqual((follow["status"], task.status), ("done", "completed"))
+        await manager.shutdown()
+
+    async def test_follow_up_on_a_plan_less_task_and_revert_removes_it(self):
+        task, _, _ = await self.make_task()
+        builder = FakeAgent("Claude", str(self.repo), "b\n", "READY_FOR_REVIEW")
+        task.agents = {"Claude": builder, "Codex": FakeAgent("Codex", str(self.repo), "", "REVIEW_PASS")}
+        await task.run_once("Claude", "builder")
+        await task.run_once("Codex", "reviewer")
+        self.assertEqual(task.status, "completed")
+        task.add_user_message("thanks")                  # chatting does not reopen the work
+        self.assertTrue(task.work_finished)
+
+        result = await task.run_once("Claude", None, "also add dark mode")
+        self.assertTrue(result.ok)
+        self.assertIn("Role: BUILDER", builder.prompts[-1])
+        self.assertEqual((task.next_role, task.work_finished), ("reviewer", False))
+
+        ok, _ = await task.revert_last()                 # undo the follow-up turn entirely
+        self.assertTrue(ok)
+        self.assertEqual(task.plan_tasks, [])
+        self.assertEqual(task.status, "completed")       # back to finished, not half-open
+        self.assertTrue(task.work_finished)
+
     async def test_blocked_plan_with_nothing_runnable_refuses_auto_run(self):
         node = lambda i, deps: {"id": i, "title": f"do {i}", "risk": "small",
                                 "deps": deps, "status": "pending", "findings": [], "fix_rounds": 0}

@@ -728,7 +728,7 @@ class Task:
                 self.sessions = {name: None for name in AGENT_NAMES}
                 self.session_turns = {name: 0 for name in AGENT_NAMES}
                 self.auto_mode = False
-                self.status = "idle"
+                self.status = (before_state or {}).get("status") or "idle"
                 self._add(Message("system", f"Safely reverted {checkpoint.get('agent')} attempt {checkpoint.get('attempt')}", kind="checkpoint"))
                 return True, "Reverted."
 
@@ -984,6 +984,32 @@ class Task:
         if self.plan_active and not self._current_node() and not self._ready_nodes():
             return "No sub-task can run; reopen a blocked sub-task first."
         return None
+
+    def _begin_follow_up(self, request: str, tree: str) -> None:
+        """Open new work on a finished (or halted) task from a human request.
+
+        The request is built from the tree as it stands now, so the reviewer later
+        diffs only this follow-up — not an empty range, and not old accepted work.
+        """
+        title = " ".join(request.split())[:160]
+        self.review_base_tree = tree
+        self.last_review_tree = None
+        self.open_findings = []
+        self.fix_rounds = 0
+        self.protocol_retries = 0
+        self.next_role = "builder"
+        label = "Follow-up"
+        if self.plan_active:
+            taken = {t["id"] for t in self.plan_tasks}
+            number = 1
+            while f"f{number}" in taken:
+                number += 1
+            node = {"id": f"f{number}", "title": title, "risk": "medium", "deps": [],
+                    "status": "active", "findings": [], "fix_rounds": 0}
+            self.plan_tasks.append(node)
+            self.active_task_id = node["id"]
+            label = f"Follow-up {node['id']}"
+        self._add(Message("system", f"▶ {label} — {title} [builder → review]", kind="status"))
 
     def _node(self, tid: str | None) -> dict | None:
         return next((t for t in self.plan_tasks if t["id"] == tid), None)
@@ -1286,6 +1312,18 @@ class Task:
                 self._add(Message("system", f"Repository recovery failed: {exc}", kind="error"))
                 self._emit_state()
                 return AgentResult(ok=False, failure_kind="fatal", error=str(exc))
+            # Nothing is runnable (work finished, or the plan is halted). A turn here
+            # would be a reviewer on an empty diff — unless the human is asking for
+            # something new, which starts a follow-up built from the current tree.
+            follow_up = False
+            status_before = self.status
+            no_work = self.auto_block_reason
+            if no_work:
+                if (extra or "").strip() and role in (None, "builder"):
+                    follow_up = True
+                    role = "builder"
+                else:
+                    return AgentResult(ok=False, failure_kind="fatal", error=no_work)
             role = role if role in ROLE_NAMES else self.next_role
             candidates = self.eligible_agents(role)
             if agent_name:
@@ -1320,9 +1358,16 @@ class Task:
                         return self._skip_unchanged_review(before_tree)
                     # Mark this turn's baseline so an interruption after this point is
                     # recoverable into a checkpoint (see _recover_active_before_tree).
+                    # Captured before a follow-up opens, so reverting this turn also
+                    # removes the follow-up it started.
                     self.active_before_tree = before_tree
                     self.active_before_state = self._execution_state()
-                    self.active_before_state["next_role"] = role
+                    if follow_up:
+                        # Reverting must land back on the finished/halted task as it was.
+                        self.active_before_state["status"] = status_before
+                        self._begin_follow_up(extra or "", before_tree)
+                    else:
+                        self.active_before_state["next_role"] = role
                     self.active_turn = {"agent": agent_name, "role": role}
                     # Second design-staleness check — under the repo lock, adjacent to the
                     # real build baseline, and cleared ONLY when a build genuinely starts.
@@ -1891,7 +1936,9 @@ class Task:
 
     def add_user_message(self, text: str) -> None:
         self.append_blackboard("You", text)
-        if self.status in ("blocked", "completed", "error", "paused"):
+        # "completed" is left alone: finished work reopens only through a follow-up
+        # request or a reopened sub-task, never as a side effect of a chat message.
+        if self.status in ("blocked", "error", "paused"):
             self.status = "idle"
         self._add(Message("You", text))
 
@@ -2145,7 +2192,10 @@ class TaskManager:
         existing = self.runners.get(task_id)
         if existing and not existing.done():
             return False
-        if task.status in ("completed", "blocked", "paused", "error"):
+        # With nothing runnable, only a request with text may start (as a follow-up).
+        if task.auto_block_reason and not ((extra or "").strip() and role in (None, "builder")):
+            return False
+        if task.status in ("blocked", "paused", "error"):
             task.status = "idle"
         # Reserve the runner and persist its directed message in one synchronous
         # event-loop turn. A rejected start must not leave a message that looks

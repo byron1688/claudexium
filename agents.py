@@ -165,8 +165,9 @@ def _summarize_claude_tool(block: dict) -> str:
 
 
 # Opt-in build/test commands an agent may run when a task allows build commands.
-# Deliberately excludes git, curl/wget, rm, sudo, ssh, and shells — so "run the
-# build" never becomes "push to my remote" or "delete my tree".
+# Leaves out git, curl/wget, rm, sudo, ssh, and shells so those are not approved
+# directly — but this is NOT a sandbox: node/python/npm scripts can do any of it.
+# Enable build commands only on repositories you trust.
 CLAUDE_BUILD_TOOLS = (
     "Bash(npm:*)", "Bash(npx:*)", "Bash(pnpm:*)", "Bash(yarn:*)", "Bash(bun:*)",
     "Bash(node:*)", "Bash(deno:*)", "Bash(tsc:*)", "Bash(vite:*)", "Bash(jest:*)",

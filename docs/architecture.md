@@ -139,8 +139,10 @@ repository root after initialization.
 
 The first `review_base_tree` is currently `HEAD^{tree}`, not a snapshot of the working tree
 at task creation. This intentionally includes half-finished uncommitted work in the first
-review, but it also means a follow-up task may re-review dirty changes produced by an older
-task. Parent/child task lineage and an explicit adopted baseline are not implemented.
+review, but it also means a new task in the same repository may re-review dirty changes produced
+by an older task. Parent/child task lineage is not implemented. A follow-up request inside
+a finished task (`@Agent <request>`) does get its own baseline: it opens a follow-up
+sub-task as a builder turn and anchors `review_base_tree` at the tree it started from.
 
 ### 3.3 Restart behavior
 
@@ -558,7 +560,8 @@ The UI renders:
 - persistent messages with SSE reconnection dedup;
 - manual provider, auto, cancel, and revert controls.
 
-There is no task archive/delete, parent task, follow-up task, or project-level memory UI.
+There is no task archive/delete, parent task, or project-level memory UI. Follow-up work
+continues inside the finished task rather than as a linked child task.
 
 ## 14. Operations
 
@@ -575,7 +578,7 @@ The test command is:
 ./.venv/bin/python -m unittest discover -s tests -v
 ```
 
-The current suite contains 105 tests and uses fake provider adapters plus temporary Git
+The current suite contains 111 tests and uses fake provider adapters plus temporary Git
 repositories, so it consumes no provider tokens. Covered contracts include:
 
 - Claude/Codex stdin, JSON events, decision parsing, and resume invocation;

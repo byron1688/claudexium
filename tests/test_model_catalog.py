@@ -119,6 +119,37 @@ class CodexDiscoveryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(catalog["Claude"], claude)
         self.assertIn("boom", catalog["Codex"]["error"])
 
+    async def test_stale_cache_is_served_while_refreshing_in_background(self):
+        old = {"Claude": model_catalog._entry(source="old"), "Codex": model_catalog._entry(source="old")}
+        new = model_catalog._entry([{"label": "opus", "value": "opus"}], source="new")
+        started, release = asyncio.Event(), asyncio.Event()
+
+        async def slow_probe():
+            started.set()
+            await release.wait()
+            return new
+
+        self.addCleanup(setattr, model_catalog, "_cache", None)
+        model_catalog._cache = old
+        model_catalog._cache_at = model_catalog.time.monotonic() - model_catalog.CACHE_TTL_SECONDS - 1
+        with patch.object(model_catalog, "_claude_catalog", new=slow_probe), \
+                patch.object(model_catalog, "_codex_catalog", new=AsyncMock(return_value=new)):
+            self.assertIs(await model_catalog.get_catalog(), old)   # no wait on the CLIs
+            await started.wait()
+            self.assertIs(await model_catalog.get_catalog(), old)   # still no second probe
+            release.set()
+            await model_catalog._refresh_task
+            self.assertEqual((await model_catalog.get_catalog())["Claude"], new)
+
+    async def test_failed_discovery_is_retried_sooner_than_a_good_one(self):
+        self.addCleanup(setattr, model_catalog, "_cache", None)
+        model_catalog._cache = {"Claude": model_catalog._entry(source="x"),
+                                "Codex": model_catalog._entry(source="x", error="boom")}
+        model_catalog._cache_at = model_catalog.time.monotonic() - model_catalog.ERROR_TTL_SECONDS - 1
+        self.assertFalse(model_catalog._is_fresh())
+        model_catalog._cache["Codex"]["error"] = None
+        self.assertTrue(model_catalog._is_fresh())
+
 
 if __name__ == "__main__":
     unittest.main()

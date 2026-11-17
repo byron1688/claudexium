@@ -13,7 +13,7 @@
   <img src="https://img.shields.io/badge/reviewer-fail--closed-b93a31">
   <img src="https://img.shields.io/badge/python-3.10%2B-3776ab">
   <img src="https://img.shields.io/badge/license-MIT-blue">
-  <img src="https://img.shields.io/badge/tests-105%20passing%20·%20zero%20tokens-2769ca">
+  <img src="https://img.shields.io/badge/tests-111%20passing%20·%20zero%20tokens-2769ca">
 </p>
 
 ---
@@ -47,7 +47,7 @@ snapshot you can usually revert.
   validated dependency DAG, one node at a time.
 - 😴 **Walk away** — Auto run drives the loop to done, waits out rate limits in
   `waiting_quota`, and resumes after a restart.
-- 🧪 **105 tests, zero tokens** — safety contracts are exercised over real temporary Git
+- 🧪 **111 tests, zero tokens** — safety contracts are exercised over real temporary Git
   repos and fake provider adapters.
 
 <!-- ⭐ Star magnet: drop a screenshot of the dashboard + live DAG widget right here. -->
@@ -149,7 +149,11 @@ and reset on model change, design approval, or revert. `max_rounds` limits auto 
 click the round counter to change it, and approving a plan raises it to fit the plan.
 Rate-limited providers park auto mode in `waiting_quota` until the earliest retry time;
 retrying a provider wakes the scheduler to check availability again. If a plan is finished
-or has no runnable sub-tasks, reopen a sub-task before starting Auto Run again.
+or has no runnable sub-tasks, reopen a sub-task before running it again.
+
+**Follow-ups.** To ask for more after a task is done, send `@Claude <request>` or
+`@Codex <request>`. That opens a follow-up sub-task as a builder turn, and its review covers
+only the changes made since the request, not the work already accepted.
 
 **Checkpoints.** Every turn is snapshotted through a temporary Git index, so your real
 index, branch, and `HEAD` are untouched. Changed turns store a binary patch under
@@ -241,7 +245,8 @@ installed CLI's `codex app-server` `model/list`. Claude Code does not provide a 
 to this dashboard, so the
 dashboard parses the aliases and effort levels advertised by `claude --help` (aliases such
 as `opus` always resolve to the latest model) and adds any extra models your account is
-offered. Results are cached for five minutes; "model: default" lets the CLI decide and
+offered. Results are cached for five minutes (30 seconds after a failed probe) and refreshed in
+the background, so launching an agent never waits on discovery; "model: default" lets the CLI decide and
 remains available if discovery fails.
 
 ## 🧪 Tests
@@ -250,7 +255,7 @@ remains available if discovery fails.
 ./.venv/bin/python -m unittest discover -s tests -v
 ```
 
-The current suite has **105 tests** over temporary Git repositories and fake provider
+The current suite has **111 tests** over temporary Git repositories and fake provider
 adapters. It covers adapter protocols, error classification, checkpoints and recovery,
 quota fallback, localhost middleware, design approval and integrity, session reset,
 sequential DAG scheduling, finding/fixer convergence, fail-closed review decisions, and
@@ -259,7 +264,7 @@ a surviving simulated CLI. It spends no Claude or Codex tokens.
 
 ## 🚧 Current limitations
 
-- No task parent/child lineage or follow-up baseline.
+- No parent/child task lineage; a follow-up request continues inside the same task.
 - New-task first review is based on Git `HEAD`, so existing dirty work is included.
 - No automatic worktree isolation or parallel writers.
 - No deterministic validation runner or approved command profiles.

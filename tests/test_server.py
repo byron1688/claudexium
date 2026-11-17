@@ -107,6 +107,24 @@ class ModelActionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(events[-1]["type"], "state")
         self.assertIsNone(events[-1]["state"]["efforts"]["Codex"])
 
+    async def test_option_like_model_and_effort_values_are_rejected(self):
+        for kind, value in (("model", "--dangerously-skip-permissions"), ("model", "a b"),
+                            ("effort", "-x"), ("effort", 'high"')):
+            with self.assertRaises(HTTPException) as caught:
+                await server.action("model-test", server.Action(type=kind, target="Codex", text=value))
+            self.assertEqual(caught.exception.status_code, 400)
+        self.assertEqual((self.task.models["Codex"], self.task.efforts["Codex"]), ("old", "max"))
+        await server.action("model-test", server.Action(type="model", target="Claude", text="claude-fable-5-1[1m]"))
+        self.assertEqual(self.task.models["Claude"], "claude-fable-5-1[1m]")
+
+    async def test_bare_run_on_finished_task_is_refused_with_a_reason(self):
+        self.task.status = "completed"
+        with self.assertRaises(HTTPException) as caught:
+            await server.action("model-test", server.Action(type="run", target="Claude", role="reviewer"))
+        self.assertEqual(caught.exception.status_code, 409)
+        self.assertIn("@Claude <request>", caught.exception.detail)
+        self.assertEqual(self.task.status, "completed")
+
     async def test_model_switch_keeps_compatible_effort(self):
         self.task.efforts["Codex"] = "low"
         await server.action("model-test", server.Action(type="model", target="Codex", text="new"))
